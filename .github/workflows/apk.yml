@@ -1,0 +1,77 @@
+name: JARVIS APK
+on: workflow_dispatch
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+      - name: Proje olustur
+        run: |
+          npx --yes @react-native-community/cli@20.0.0 init Jarvis --version 0.81.4 --skip-install --skip-git-init
+          cd Jarvis
+          npm install
+      - name: Arayuz
+        run: |
+          cat > Jarvis/App.tsx <<'APP'
+          import React, {useEffect, useRef, useState} from 'react';
+          import {Animated, Easing, Pressable, StatusBar, StyleSheet, Text, View} from 'react-native';
+
+          export default function App() {
+            const spin = useRef(new Animated.Value(0)).current;
+            const pulse = useRef(new Animated.Value(1)).current;
+            const [active, setActive] = useState(false);
+
+            useEffect(() => {
+              const a = Animated.loop(Animated.timing(spin, {toValue: 1, duration: 6000, easing: Easing.linear, useNativeDriver: true}));
+              a.start();
+              return () => a.stop();
+            }, [spin]);
+
+            useEffect(() => {
+              const d = active ? 350 : 1400;
+              const a = Animated.loop(Animated.sequence([
+                Animated.timing(pulse, {toValue: 1.12, duration: d, useNativeDriver: true}),
+                Animated.timing(pulse, {toValue: 1, duration: d, useNativeDriver: true}),
+              ]));
+              a.start();
+              return () => a.stop();
+            }, [active, pulse]);
+
+            const rotate = spin.interpolate({inputRange: [0, 1], outputRange: ['0deg', '360deg']});
+
+            return (
+              <View style={s.screen}>
+                <StatusBar barStyle="light-content" backgroundColor="#020B14" />
+                <Text style={s.title}>J.A.R.V.I.S</Text>
+                <Pressable style={s.core} onPress={() => setActive(!active)}>
+                  <Animated.View style={[s.ring, {transform: [{rotate}]}]} />
+                  <Animated.View style={[s.orb, {transform: [{scale: pulse}]}]} />
+                </Pressable>
+                <Text style={s.status}>{active ? 'Aktif mod' : 'Hazır. Çekirdeğe dokunun.'}</Text>
+              </View>
+            );
+          }
+
+          const s = StyleSheet.create({
+            screen: {flex: 1, backgroundColor: '#020B14', alignItems: 'center', justifyContent: 'center', gap: 40},
+            title: {color: '#7DF9FF', fontSize: 30, letterSpacing: 8},
+            core: {width: 250, height: 250, alignItems: 'center', justifyContent: 'center'},
+            ring: {position: 'absolute', width: 240, height: 240, borderRadius: 120, borderWidth: 6, borderColor: '#00D9FF', borderTopColor: 'transparent', borderBottomColor: '#0B4F6C'},
+            orb: {width: 130, height: 130, borderRadius: 65, backgroundColor: '#06384F', borderWidth: 3, borderColor: '#7DF9FF'},
+            status: {color: '#B8EAF2', fontSize: 16},
+          });
+          APP
+      - name: APK derle
+        run: |
+          cd Jarvis/android
+          ./gradlew assembleRelease -PreactNativeArchitectures=arm64-v8a
+      - uses: actions/upload-artifact@v4
+        with:
+          name: jarvis-apk
+          path: Jarvis/android/app/build/outputs/apk/release/app-release . apk
