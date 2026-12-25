@@ -1,0 +1,311 @@
+name: JARVIS 2
+on: workflow_dispatch
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+      - name: Proje olustur
+        run: |
+          npx --yes @react-native-community/cli@20.0.0 init Jarvis --version 0.81.4 --skip-install --skip-git-init
+          cd Jarvis
+          npm install
+          npm install --save-exact llama.rn@0.12.9 @dr.pogodin/react-native-fs@2.40.4
+          npm install --save-exact llama.rn@0.12.9 @dr.pogodin/react-native-fs@2.40.4
+      - name: Uygulama
+        run: |
+          cat > Jarvis/App.tsx <<'APP'
+          import React, {useEffect, useRef, useState} from 'react';
+          import {Animated, Easing, Pressable, ScrollView, StatusBar, StyleSheet, Text, TextInput, View} from 'react-native';
+          import {initLlama, LlamaContext} from 'llama.rn';
+          import * as FS from '@dr.pogodin/react-native-fs';
+
+          const URL = 'https://huggingface.co/unsloth/Qwen3.5-0.8B-GGUF/resolve/main/Qwen3.5-0.8B-Q4_K_M.gguf';
+          const PATH = FS.DocumentDirectoryPath + '/qwen35-08b.gguf';
+          type Msg = {role: 'user' | 'assistant'; content: string};
+
+          export default function App() {
+            const spin = useRef(new Animated.Value(0)).current;
+            const llama = useRef<LlamaContext | null>(null);
+            const scroll = useRef<ScrollView>(null);
+            const [status, setStatus] = useState('Model kontrol ediliyor');
+            const [ready, setReady] = useState(false);
+            const [failed, setFailed] = useState(false);
+            const [busy, setBusy] = useState(false);
+            const [text, setText] = useState('');
+            const [chat, setChat] = useState<Msg[]>([]);
+
+            useEffect(() => {
+              Animated.loop(Animated.timing(spin, {toValue: 1, duration: busy ? 1200 : 6000, easing: Easing.linear, useNativeDriver: true})).start();
+              return () => spin.stopAnimation(() => spin.setValue(0));
+            }, [busy, spin]);
+
+            async function load() {
+              try {
+                setFailed(false);
+                if (!(await FS.exists(PATH))) {
+                  const part = PATH + '.part';
+                  const res = await FS.downloadFile({
+                    fromUrl: URL, toFile: part, progressInterval: 1000,
+                    progress: p => setStatus('Model iniyor: %' + Math.floor((p.bytesWritten / p.contentLength) * 100)),
+                  }).promise;
+                  if (res.statusCode !== 200) {
+                    throw new Error('İndirme hatası ' + res.statusCode);
+                  }
+                  await FS.moveFile(part, PATH);
+                }
+                setStatus('Model yükleniyor');
+                llama.current = await initLlama({model: PATH, n_ctx: 2048, n_threads: 4});
+                setReady(true);
+                setStatus('Hazır');
+              } catch (e: any) {
+                setFailed(true);
+                setStatus('Hata: ' + e.message);
+              }
+            }
+
+            useEffect(() => { load(); }, []);
+
+            async function send() {
+              const q = text.trim();
+              if (!q || busy || !llama.current) {
+                return;
+              }
+              const history: Msg[] = [...chat, {role: 'user', content: q}];
+              setText('');
+              setBusy(true);
+              setStatus('Düşünüyor');
+              setChat([...history, {role: 'assistant', content: '…'}]);
+              let out = '';
+              try {
+                const r = await llama.current.completion(
+                  {
+                    messages: [{role: 'system', content: 'Sen JARVIS adlı bir asistansın. Kısa ve Türkçe cevap ver.'}, ...history.slice(-6)],
+                    jinja: true, enable_thinking: false, n_predict: 256, temperature: 0.7, penalty_repeat: 1.1, stop: ['<|im_end|>'],
+                  },
+                  d => {
+                    out += d.token;
+                    setChat([...history, {role: 'assistant', content: out}]);
+                  },
+                );
+                setStatus('Hazır (' + r.timings.predicted_per_second.toFixed(1) + ' token/sn)');
+              } catch (e: any) {
+                setStatus('Hata: ' + e.message);
+              }
+              setBusy(false);
+            }
+
+            const rotate = spin.interpolate({inputRange: [0, 1], outputRange: ['0deg', '360deg']});
+
+            return (
+              <View style={s.screen}>
+                <StatusBar barStyle="light-content" backgroundColor="#020B14" />
+                <Text style={s.title}>J.A.R.V.I.S</Text>
+                <View style={s.core}>
+                  <Animated.View style={[s.ring, {transform: [{rotate}]}]} />
+                  <View style={s.orb} />
+                </View>
+                <Text style={s.status}>{status}</Text>
+                {failed && <Pressable onPress={load}><Text style={s.title}>Tekrar dene</Text></Pressable>}
+                <ScrollView ref={scroll} style={s.list} onContentSizeChange={() => scroll.current?.scrollToEnd()}>
+                  {chat.map((m, i) => (
+                    <Text key={i} selectable style={[s.msg, m.role === 'user' && s.mine]}>{m.content}</Text>
+                  ))}
+                </ScrollView>
+                <View style={s.row}>
+                  <TextInput style={s.input} value={text} onChangeText={setText} placeholder="Bir şey yazın" placeholderTextColor="#5E8A99" />
+                  <Pressable style={[s.send, (!ready || busy) && s.off]} onPress={send}>
+                    <Text style={s.sendText}>Gönder</Text>
+                  </Pressable>
+                </View>
+              </View>
+            );
+          }
+
+          const s = StyleSheet.create({
+            screen: {flex: 1, backgroundColor: '#020B14', padding: 16, paddingTop: 44, alignItems: 'center'},
+            title: {color: '#7DF9FF', fontSize: 22, letterSpacing: 6},
+            core: {width: 100, height: 100, marginVertical: 10, alignItems: 'center', justifyContent: 'center'},
+            ring: {position: 'absolute', width: 96, height: 96, borderRadius: 48, borderWidth: 4, borderColor: '#00D9FF', borderTopColor: 'transparent'},
+            orb: {width: 50, height: 50, borderRadius: 25, backgroundColor: '#06384F', borderWidth: 2, borderColor: '#7DF9FF'},
+            status: {color: '#B8EAF2', marginBottom: 8},
+            list: {flex: 1, alignSelf: 'stretch'},
+            msg: {color: '#E6FAFF', backgroundColor: '#072536', padding: 10, borderRadius: 12, marginBottom: 8, alignSelf: 'flex-start'},
+            mine: {backgroundColor: '#0B4F6C', alignSelf: 'flex-end'},
+            row: {flexDirection: 'row', alignSelf: 'stretch', gap: 8},
+            input: {flex: 1, color: '#E6FAFF', borderWidth: 1, borderColor: '#00D9FF', borderRadius: 12, paddingHorizontal: 12},
+            send: {backgroundColor: '#00D9FF', borderRadius: 12, padding: 14},
+            sendText: {color: '#020B14', fontWeight: 'bold'},
+            off: {opacity: 0.4},
+          });
+          APP
+      - name: APK derle
+        run: |
+          cd Jarvis/android
+          ./gradlew assembleRelease -PreactNativeArchitectures=arm64-v8a
+      - uses: actions/upload-artifact@v4
+        with:
+          name: jarvis-apk
+          path: Jarvis/android/app/build/outputs/apk/release/*.apk
+          if-no-files-found: error
+      - name: Arayuz
+        run: |
+          cat > Jarvis/App.tsx <<'APP'
+          import React, {useEffect, useRef, useState} from 'react';
+          import {Animated, Easing, Pressable, ScrollView, StatusBar, StyleSheet, Text, TextInput, View} from 'react-native';
+          import {DocumentDirectoryPath, downloadFile, exists, moveFile, unlink} from '@dr.pogodin/react-native-fs';
+          import {initLlama, LlamaContext} from 'llama.rn';
+
+          const FILE = 'Qwen3.5-0.8B-Q4_K_M.gguf';
+          const URL = 'https://huggingface.co/unsloth/Qwen3.5-0.8B-GGUF/resolve/main/' + FILE;
+          const PATH = DocumentDirectoryPath + '/' + FILE;
+          type Msg = {role: 'user' | 'assistant'; content: string};
+
+          export default function App() {
+            const spin = useRef(new Animated.Value(0)).current;
+            const llama = useRef<LlamaContext | null>(null);
+            const scroll = useRef<ScrollView>(null);
+            const [status, setStatus] = useState('Model kontrol ediliyor…');
+            const [state, setState] = useState<'wait' | 'download' | 'ready' | 'busy'>('wait');
+            const [chat, setChat] = useState<Msg[]>([]);
+            const [input, setInput] = useState('');
+
+            const load = async () => {
+              setState('wait');
+              setStatus('Model yükleniyor…');
+              try {
+                llama.current = await initLlama({model: PATH, n_ctx: 2048, n_threads: 4, n_gpu_layers: 0});
+                setState('ready');
+                setStatus('Hazır. İnternetsiz çalışıyorum.');
+              } catch (e) {
+                setState('download');
+                setStatus('Model açılamadı: ' + String(e));
+              }
+            };
+
+            useEffect(() => {
+              Animated.loop(Animated.timing(spin, {toValue: 1, duration: 5000, easing: Easing.linear, useNativeDriver: true})).start();
+              exists(PATH).then(found => {
+                if (found) {
+                  load();
+                } else {
+                  setState('download');
+                  setStatus('Model gerekli (yaklaşık 533 MB, Wi-Fi önerilir).');
+                }
+              });
+            }, []);
+
+            const download = async () => {
+              setState('wait');
+              const part = PATH + '.part';
+              try {
+                const res = await downloadFile({
+                  fromUrl: URL,
+                  toFile: part,
+                  progressInterval: 500,
+                  progress: p => setStatus('İndiriliyor: %' + Math.floor((100 * p.bytesWritten) / p.contentLength)),
+                }).promise;
+                if (res.statusCode !== 200) {
+                  throw new Error('HTTP ' + res.statusCode);
+                }
+                if (await exists(PATH)) {
+                  await unlink(PATH);
+                }
+                await moveFile(part, PATH);
+                await load();
+              } catch (e) {
+                setState('download');
+                setStatus('İndirme hatası: ' + String(e));
+              }
+            };
+
+            const send = async () => {
+              const text = input.trim();
+              if (!text || state !== 'ready' || !llama.current) {
+                return;
+              }
+              const next: Msg[] = [...chat, {role: 'user', content: text}];
+              setChat([...next, {role: 'assistant', content: '…'}]);
+              setInput('');
+              setState('busy');
+              let answer = '';
+              try {
+                const result = await llama.current.completion(
+                  {
+                    messages: [{role: 'system', content: 'Sen JARVIS adlı bir asistansın. Kısa ve Türkçe cevap ver.'}, ...next.slice(-6)],
+                    jinja: true,
+                    enable_thinking: false,
+                    n_predict: 256,
+                    temperature: 0.7,
+                    penalty_repeat: 1.15,
+                    stop: ['<|im_end|>', '<|endoftext|>'],
+                  },
+                  data => {
+                    answer += data.token;
+                    setChat([...next, {role: 'assistant', content: answer}]);
+                  },
+                );
+                setChat([...next, {role: 'assistant', content: result.content || answer}]);
+              } catch (e) {
+                setChat([...next, {role: 'assistant', content: 'Hata: ' + String(e)}]);
+              }
+              setState('ready');
+            };
+
+            const rotate = spin.interpolate({inputRange: [0, 1], outputRange: ['0deg', '360deg']});
+
+            return (
+              <View style={s.screen}>
+                <StatusBar barStyle="light-content" backgroundColor="#020B14" />
+                <Text style={s.title}>J.A.R.V.I.S</Text>
+                <Animated.View style={[s.ring, {transform: [{rotate}]}]} />
+                <Text style={s.status}>{status}</Text>
+                {state === 'download' && (
+                  <Pressable style={s.button} onPress={download}>
+                    <Text style={s.buttonText}>Modeli indir</Text>
+                  </Pressable>
+                )}
+                <ScrollView ref={scroll} style={s.list} onContentSizeChange={() => scroll.current?.scrollToEnd()}>
+                  {chat.map((m, i) => (
+                    <Text key={i} selectable style={[s.msg, m.role === 'user' && s.mine]}>{m.content}</Text>
+                  ))}
+                </ScrollView>
+                <View style={s.row}>
+                  <TextInput style={s.input} value={input} onChangeText={setInput} placeholder="Bir şey yazın" placeholderTextColor="#4D7C8A" />
+                  <Pressable style={s.button} onPress={state === 'busy' ? () => llama.current?.stopCompletion() : send}>
+                    <Text style={s.buttonText}>{state === 'busy' ? 'Durdur' : 'Gönder'}</Text>
+                  </Pressable>
+                </View>
+              </View>
+            );
+          }
+
+          const s = StyleSheet.create({
+            screen: {flex: 1, backgroundColor: '#020B14', padding: 16, paddingTop: 48, alignItems: 'center', gap: 10},
+            title: {color: '#7DF9FF', fontSize: 24, letterSpacing: 8},
+            ring: {width: 70, height: 70, borderRadius: 35, borderWidth: 5, borderColor: '#00D9FF', borderTopColor: 'transparent'},
+            status: {color: '#B8EAF2', textAlign: 'center'},
+            list: {flex: 1, alignSelf: 'stretch'},
+            msg: {color: '#E6FBFF', backgroundColor: '#072536', padding: 12, borderRadius: 12, marginVertical: 4, alignSelf: 'flex-start', fontSize: 16},
+            mine: {backgroundColor: '#0B4F6C', alignSelf: 'flex-end'},
+            row: {flexDirection: 'row', gap: 8, alignSelf: 'stretch'},
+            input: {flex: 1, color: '#E6FBFF', borderWidth: 1, borderColor: '#00D9FF', borderRadius: 12, paddingHorizontal: 12},
+            button: {backgroundColor: '#00D9FF', borderRadius: 12, paddingHorizontal: 18, paddingVertical: 12},
+            buttonText: {color: '#020B14', fontWeight: 'bold'},
+          });
+          APP
+      - name: APK derle
+        run: |
+          cd Jarvis/android
+          ./gradlew assembleRelease -PreactNativeArchitectures=arm64-v8a
+      - uses: actions/upload-artifact@v4
+        with:
+          name: jarvis-apk-2
+          path: Jarvis/android/app/build/outputs/apk/release/*.apk
+          if-no-files-found: error
